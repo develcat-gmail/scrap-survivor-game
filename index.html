@@ -3422,7 +3422,7 @@ function hasteMul(){return buffHaste>0?1.25:1;}
    금속·증기 질감: 짧은 삼각/사인 톤 + 필터 건 노이즈 버스트 조합.
    마스터 게인 + 컴프레서로 볼륨을 정규화하고, 동시 보이스 상한과
    종류별 최소 간격(스로틀)으로 난전에서도 시끄럽지 않게 한다. */
-var audioMaster=null,noiseBuf=null,audioVoices=0,sfxLast={};
+var audioMaster=null,noiseBuf=null,audioVoices=0,sfxLast={},audioUnlocked=false;
 function ensureAudio(){
   if(!soundOn)return false;
   try{
@@ -3430,26 +3430,54 @@ function ensureAudio(){
       audioCtx=new(window.AudioContext||window.webkitAudioContext)();
       var comp=audioCtx.createDynamicsCompressor();
       comp.threshold.value=-20;comp.ratio.value=8;comp.attack.value=0.002;comp.release.value=0.12;
-      audioMaster=audioCtx.createGain();audioMaster.gain.value=0.55;
+      audioMaster=audioCtx.createGain();audioMaster.gain.value=0.9;
       audioMaster.connect(comp);comp.connect(audioCtx.destination);
       noiseBuf=audioCtx.createBuffer(1,audioCtx.sampleRate*0.5,audioCtx.sampleRate);
       var d=noiseBuf.getChannelData(0);
       for(var i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+      /* iOS는 전화·시리·오디오 경로 변경 뒤 상태가 "interrupted"가 되는데,
+         suspended만 resume하면 그 뒤로 영원히 무음이 된다. running이 아닌
+         상태는 전부 resume을 시도하고, 상태가 바뀔 때도 스스로 복구한다. */
+      audioCtx.onstatechange=function(){
+        if(soundOn&&audioCtx.state!=="running"&&!document.hidden){
+          var p=audioCtx.resume();if(p&&p.catch)p.catch(function(){});
+        }
+      };
     }
-    if(audioCtx.state==="suspended")audioCtx.resume();
+    if(audioCtx.state!=="running"){
+      var pr=audioCtx.resume();if(pr&&pr.catch)pr.catch(function(){});
+    }
+    if(!audioUnlocked){
+      /* 구형 iOS 언락: 제스처 안에서 무음 버퍼를 한 번 재생해야 열린다 */
+      var ub=audioCtx.createBufferSource();
+      ub.buffer=audioCtx.createBuffer(1,1,audioCtx.sampleRate);
+      ub.connect(audioCtx.destination);ub.start(0);
+      audioUnlocked=true;
+    }
     return true;
   }catch(e){return false;}
 }
-window.addEventListener("pointerdown",function(){ensureAudio();},{passive:true});
+/* 브라우저마다 오디오 언락으로 인정하는 제스처가 달라 여럿 건다
+   (구형 iOS는 touchend/click에서만 열린다). 탭으로 돌아올 때도 복구한다. */
+["pointerdown","touchend","click"].forEach(function(ev){
+  window.addEventListener(ev,function(){ensureAudio();},{passive:true});
+});
 window.addEventListener("keydown",function(){ensureAudio();});
+document.addEventListener("visibilitychange",function(){
+  if(!document.hidden)ensureAudio();
+});
+/* 개별 볼륨(0.02~0.13)에 마스터 0.55를 곱하면 피크가 -28~-36dB라
+   노트북 스피커에서는 거의 안 들렸다. 여기서 한 번에 키워 재생한다
+   (큰 소리는 컴프레서가 눌러 준다). */
+var SFX_GAIN=2.2;
 function tone(freq,dur,type,vol,slideTo,delay){
-  if(!ensureAudio()||audioVoices>=14)return;
+  if(!ensureAudio()||audioCtx.state!=="running"||audioVoices>=14)return;
   try{
     var t0=audioCtx.currentTime+(delay||0);
     var o=audioCtx.createOscillator(),g=audioCtx.createGain();
     o.type=type||"sine";o.frequency.setValueAtTime(freq,t0);
     if(slideTo)o.frequency.exponentialRampToValueAtTime(Math.max(30,slideTo),t0+dur);
-    g.gain.setValueAtTime(vol||0.07,t0);
+    g.gain.setValueAtTime(Math.min(0.6,(vol||0.07)*SFX_GAIN),t0);
     g.gain.exponentialRampToValueAtTime(0.001,t0+dur);
     o.connect(g);g.connect(audioMaster);
     audioVoices++;o.onended=function(){audioVoices=Math.max(0,audioVoices-1);};
@@ -3457,7 +3485,7 @@ function tone(freq,dur,type,vol,slideTo,delay){
   }catch(e){}
 }
 function noiseHit(dur,vol,filterFreq,filterType,delay){
-  if(!ensureAudio()||audioVoices>=14)return;
+  if(!ensureAudio()||audioCtx.state!=="running"||audioVoices>=14)return;
   try{
     var t0=audioCtx.currentTime+(delay||0);
     var src=audioCtx.createBufferSource();src.buffer=noiseBuf;src.loop=true;
@@ -3465,7 +3493,7 @@ function noiseHit(dur,vol,filterFreq,filterType,delay){
     var f=audioCtx.createBiquadFilter();f.type=filterType||"bandpass";
     f.frequency.value=filterFreq||1800;f.Q.value=0.9;
     var g=audioCtx.createGain();
-    g.gain.setValueAtTime(vol||0.05,t0);
+    g.gain.setValueAtTime(Math.min(0.6,(vol||0.05)*SFX_GAIN),t0);
     g.gain.exponentialRampToValueAtTime(0.001,t0+dur);
     src.connect(f);f.connect(g);g.connect(audioMaster);
     audioVoices++;src.onended=function(){audioVoices=Math.max(0,audioVoices-1);};
@@ -3628,6 +3656,7 @@ document.addEventListener("selectstart",function(e){e.preventDefault();});
 /* ================= 화면 전환 ================= */
 function show(id,on){$(id).classList.toggle("hidden",!on);}
 function startGame(){
+  ensureAudio(); // 출동 클릭 제스처 안에서 오디오를 확실히 연다
   if((state==="playing"||state==="paused")&&gameTime>10)awardScrap();
   loadHeroSprites(); // 선택 캐릭터 4방향 스프라이트 보장 (방향·무기 앵커 공통)
   resetGame();state="playing";
@@ -6242,17 +6271,8 @@ function companionCastSkill(c){
           kx:Math.cos(a)*st.knockback,ky:Math.sin(a)*st.knockback,color:"#ffd98a"});
       }
     });
-    rings.push({x:c.x,y:c.y,r:16,maxR:st.radius,life:0.42,maxLife:0.42,color:"#ffd98a"});
-    rings.push({x:c.x,y:c.y,r:8,maxR:st.radius*0.62,life:0.3,maxLife:0.3,color:"#fff3d6"});
-    var quillN=reducedFx?14:30;
-    for(var qi=0;qi<quillN&&particles.length<PARTICLE_CAP;qi++){
-      var qa=qi/quillN*Math.PI*2+rand(-0.07,0.07),qs=rand(520,820);
-      pushParticle({x:c.x+Math.cos(qa)*22,y:c.y-14+Math.sin(qa)*22,
-        vx:Math.cos(qa)*qs,vy:Math.sin(qa)*qs,
-        life:rand(0.34,0.52),maxLife:0.52,
-        color:qi%3?"#e8dcc4":"#ffb37a",size:rand(15,24),kind:"quill",grav:0,rot:qa,vr:0,grow:0});
-    }
-    addPuff(c.x,c.y+16,12,"rgba(232,220,196,.5)",54);
+    c.quillFxAt=performance.now();
+    spawnQuillStormFx(c.x,c.y,st.radius,true);
     companionSkillText(c,def,"#ffd98a");
     addShake(4);addHitStop(0.03);
     sfx("power");beep(392,0.18,"triangle",0.08);beep(784,0.22,"triangle",0.07,null,0.07);
@@ -6934,12 +6954,16 @@ function drawCompanion(c,now){
   ctx.lineWidth=2.6;ctx.beginPath();
   ctx.ellipse(c.x,c.y+30,41,13.5,0,0,7);ctx.stroke();
   ctx.restore();
+  var cqAge=c.quillFxAt?(now-c.quillFxAt)/1000:9;
+  if(cqAge<0.58)drawQuillCorona(c.x,baseY-10,cqAge,true);
   c.weapons.forEach(function(en){drawCompanionSawOrbit(c,en,now,"behind");});
   if(c.dir==="up")c.weapons.forEach(function(en){drawCompanionWeapon(c,en,baseY,now);});
   var img=companionImgs[c.charId]&&companionImgs[c.charId][c.dir];
   if(img&&img.complete&&img.naturalWidth){
     ctx.save();ctx.translate(c.x,baseY+32);ctx.rotate(hFx.lean);
-    ctx.scale(pop,pop*hFx.squashY*(c.squashT>0?0.92:1));
+    var cqSq=cqAge<0.09?1-0.24*(cqAge/0.09)
+      :cqAge<0.5?1+0.15*Math.sin(clamp((cqAge-0.09)/0.41,0,1)*Math.PI):1;
+    ctx.scale(pop*(2-cqSq)*0.5+pop*0.5,pop*hFx.squashY*(c.squashT>0?0.92:1)*cqSq);
     ctx.drawImage(img,-HERO_DRAW/2,-HERO_FEET,HERO_DRAW,HERO_DRAW);
     ctx.restore();
   }
@@ -6967,6 +6991,71 @@ function drawCompanion(c,now){
   ctx.fill();
   ctx.restore();
 }
+/* 증기 가시 폭풍 이펙트: 몸을 웅크렸다(0.07초) 가시가 두 차례 사방으로
+   크게 솟구쳐 날아간다. 길고 굵은 가시 파편+궤적 잔상+증기+바닥 균열이
+   주인공이고 원형 링은 보조로 하나만 둔다. 피해 판정·수치는 건드리지 않는다. */
+function spawnQuillStormFx(x,y,radius,big){
+  groundFx.push({x:x,y:y+20,r:radius*0.66,life:0.95,maxLife:0.95,
+    color:"#ffb37a",seed:rand(0,6.28)});
+  if(groundFx.length>14)groundFx.shift();
+  rings.push({x:x,y:y-6,r:18,maxR:radius,life:0.5,maxLife:0.5,color:"#ffd98a",delay:0.07});
+  var waves=[
+    {n:big?30:18,delay:0.07,s0:38,s1:56,v0:660,v1:1020,l0:0.52,l1:0.78},
+    {n:big?22:12,delay:0.2,s0:26,s1:40,v0:520,v1:830,l0:0.44,l1:0.66}];
+  var cols=["#fff6e0","#e8dcc4","#ffb37a","#d8b98a"];
+  waves.forEach(function(wv,wi){
+    var n=reducedFx?Math.ceil(wv.n*0.45):wv.n;
+    for(var i=0;i<n;i++){
+      var a=i/n*Math.PI*2+wi*0.14+rand(-0.06,0.06),sp=rand(wv.v0,wv.v1);
+      pushParticle({x:x+Math.cos(a)*16,y:y-14+Math.sin(a)*16,
+        vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,
+        life:rand(wv.l0,wv.l1),maxLife:wv.l1,delay:wv.delay,
+        color:cols[(i+wi)%4],size:rand(wv.s0,wv.s1),kind:"quill",
+        grav:0,rot:a,vr:0,grow:0});
+    }
+  });
+  // 가시와 함께 뿜어져 나가는 증기
+  var sn=reducedFx?8:20;
+  for(var si=0;si<sn;si++){
+    var sa=si/sn*Math.PI*2+rand(-0.15,0.15),ssp=rand(170,380);
+    pushParticle({x:x+Math.cos(sa)*20,y:y-8+Math.sin(sa)*18,
+      vx:Math.cos(sa)*ssp,vy:Math.sin(sa)*ssp-46,
+      life:rand(0.45,0.85),maxLife:0.85,delay:0.07,
+      color:"rgba(255,243,214,.55)",size:rand(8,16),kind:"puff",
+      grav:-36,rot:0,vr:0,grow:rand(26,46)});
+  }
+  var kn=reducedFx?8:22;
+  for(var ki=0;ki<kn;ki++){
+    var ka=rand(0,Math.PI*2),ksp=rand(560,980);
+    pushParticle({x:x,y:y-14,vx:Math.cos(ka)*ksp,vy:Math.sin(ka)*ksp,
+      life:rand(0.2,0.36),maxLife:0.36,delay:0.07,
+      color:ki%2?"#ffd98a":"#fff3d6",size:3.4,kind:"spark",grav:0,rot:0,vr:0,grow:0});
+  }
+  addPuff(x,y+16,big?14:8,"rgba(232,220,196,.5)",big?58:36);
+}
+/* 시전 순간 몸 둘레로 솟구치는 가시 코로나 (웅크림→팝과 함께 커졌다 사라진다) */
+function drawQuillCorona(x,y,age,big){
+  if(age<0||age>0.58)return;
+  var grow=easeOutBack(clamp((age-0.05)/0.2,0,1));
+  if(grow<=0.02)return;
+  var fade=1-clamp((age-0.3)/0.28,0,1);
+  var n=reducedFx?18:32,base=big?118:86;
+  ctx.save();ctx.translate(x,y);ctx.rotate(age*0.55);
+  for(var i=0;i<n;i++){
+    var a=i/n*Math.PI*2,len=base*grow*(i%2?0.72:1)*(0.9+0.18*Math.sin(i*2.7));
+    var wdt=(i%2?5.5:8)*grow;
+    ctx.save();ctx.rotate(a);ctx.globalAlpha=fade*0.95;
+    ctx.fillStyle=i%3?"#f3e6c8":"#ffb37a";
+    ctx.strokeStyle="rgba(74,50,28,.85)";ctx.lineWidth=1.6;ctx.lineJoin="round";
+    ctx.beginPath();ctx.moveTo(20,-wdt);ctx.lineTo(len,0);ctx.lineTo(20,wdt);
+    ctx.lineTo(30,0);ctx.closePath();ctx.fill();ctx.stroke();
+    ctx.globalAlpha=fade*0.8;ctx.fillStyle="#6e4a26";
+    ctx.beginPath();ctx.moveTo(20,-wdt*0.72);ctx.lineTo(46*grow,0);
+    ctx.lineTo(20,wdt*0.72);ctx.lineTo(30,0);ctx.closePath();ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+}
 /* 스킬 공통 원형 피해: 항상 켜진 힘 반격과 눌러 쓰는 힘가 같은 엔진을 쓴다 */
 function skillNova(st,opts){
   opts=opts||{};
@@ -6982,16 +7071,7 @@ function skillNova(st,opts){
       hit++;
     }
   });
-  rings.push({x:P.x,y:P.y,r:16,maxR:st.radius,life:0.42,maxLife:0.42,color:opts.color||"#ffd98a"});
-  rings.push({x:P.x,y:P.y,r:8,maxR:st.radius*0.62,life:0.3,maxLife:0.3,color:"#fff3d6"});
-  var quills=reducedFx?14:30;
-  for(var i=0;i<quills;i++){
-    var qa=i/quills*Math.PI*2+rand(-0.08,0.08),qs=rand(st.radius*1.7,st.radius*2.5);
-    pushParticle({x:P.x+Math.cos(qa)*24,y:P.y-10+Math.sin(qa)*24,
-      vx:Math.cos(qa)*qs,vy:Math.sin(qa)*qs,life:rand(0.22,0.38),maxLife:0.38,
-      color:i%3?"#e8dcc4":"#ffb37a",size:2.6,kind:"spark",grav:0,rot:0,vr:0,grow:0});
-  }
-  addPuff(P.x,P.y+16,opts.big?12:6,"rgba(232,220,196,.5)",opts.big?54:34);
+  spawnQuillStormFx(P.x,P.y,st.radius,!!opts.big);
   return hit;
 }
 function triggerPassiveCounter(){
@@ -6999,6 +7079,7 @@ function triggerPassiveCounter(){
   if(!def||!P||P.passiveCd>0||state!=="playing")return;
   var st=passiveStats("onHurtNova");
   P.passiveCd=st.cooldown||0.9;
+  P.quillFxAt=performance.now();
   skillNova(st,{color:"#ffb37a"});
   addText(P.x,P.y-42,def.icon+" "+def.name,"#ffb37a",1.15);
   sfx("block");
@@ -7237,17 +7318,8 @@ function castActiveSkill(){
   P.skillCd=st.cooldown;
   P.invuln=Math.max(P.invuln,st.invuln||0.5);
   buffInvuln=Math.max(buffInvuln,st.invuln||0.5); // 짧은 무적을 HUD 칩으로도 표시
+  P.quillFxAt=performance.now(); // 웅크렸다 가시가 솟구치는 몸 연출 시작
   skillNova(st,{color:"#ffd98a",big:true});
-  // 증기 가시 폭풍: 가시 파편을 사방으로 뿌린다 (피해는 위 원형 판정 그대로)
-  var quillN=reducedFx?14:34;
-  for(var qi=0;qi<quillN&&particles.length<PARTICLE_CAP;qi++){
-    var qa2=qi/quillN*Math.PI*2+rand(-0.07,0.07),qs2=rand(520,820);
-    pushParticle({x:P.x+Math.cos(qa2)*22,y:P.y-14+Math.sin(qa2)*22,
-      vx:Math.cos(qa2)*qs2,vy:Math.sin(qa2)*qs2,
-      life:rand(0.34,0.52),maxLife:0.52,
-      color:qi%3?"#e8dcc4":"#ffb37a",size:rand(15,24),kind:"quill",grav:0,rot:qa2,vr:0,grow:0});
-  }
-  rings.push({x:P.x,y:P.y-8,r:14,maxR:st.radius*1.18,life:0.46,maxLife:0.46,color:"#fff3d6"});
   addText(P.x,P.y-52,def.icon+" "+def.name,"#ffd98a",1.45);
   addShake(4.5);addHitStop(0.035);
   sfx("power");beep(392,0.18,"triangle",0.08);beep(784,0.22,"triangle",0.07,null,0.07);
@@ -9158,6 +9230,7 @@ function update(dt){
       dragDot=Math.exp(-2.4*dt);
   for(var pti=0;pti<particles.length;pti++){
     var p=particles[pti];
+    if(p.delay>0){p.delay-=dt;continue;}
     p.life-=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;
     var dragF=p.kind==="spark"?dragSpark:p.kind==="quill"?dragQuill
       :p.kind==="flame"?dragFlame:p.kind==="puff"?dragPuff:dragDot;
@@ -10519,7 +10592,7 @@ function render(now){
   });
   // 파티클 (종류별: 점/스파크 선/파편/톱니/퍼프)
   particles.forEach(function(p){
-    if(offView(p.x,p.y,50)||!(p.size>0))return;
+    if(p.delay>0||offView(p.x,p.y,110)||!(p.size>0))return;
     var a=clamp(p.life/p.maxLife,0,1);
     if(p.kind==="spark"){
       ctx.globalAlpha=a;ctx.strokeStyle=p.color;ctx.lineWidth=p.size;ctx.lineCap="round";
@@ -10535,11 +10608,26 @@ function render(now){
     }
     ctx.save();
     if(p.kind==="quill"){
-      // 가시 파편: 진행 방향으로 뾰족한 삼각형
-      ctx.globalAlpha=a;ctx.translate(p.x,p.y);ctx.rotate(Math.atan2(p.vy,p.vx));
-      ctx.fillStyle=p.color;ctx.strokeStyle="rgba(74,50,28,.8)";ctx.lineWidth=1.2;
-      ctx.beginPath();ctx.moveTo(p.size,0);ctx.lineTo(-p.size*0.55,-3.4);ctx.lineTo(-p.size*0.35,0);ctx.lineTo(-p.size*0.55,3.4);
+      // 가시 파편: 길고 굵은 가시 + 뒤로 길게 남는 궤적 잔상 + 갈색 줄무늬
+      ctx.translate(p.x,p.y);ctx.rotate(Math.atan2(p.vy,p.vx));
+      var qw=Math.max(4.5,p.size*0.2);
+      ctx.globalAlpha=a*0.35;ctx.strokeStyle=p.color;ctx.lineCap="round";
+      ctx.lineWidth=qw*1.15;
+      ctx.beginPath();ctx.moveTo(-p.size*2.3,0);ctx.lineTo(-p.size*0.4,0);ctx.stroke();
+      ctx.globalAlpha=a*0.55;ctx.strokeStyle="#fff3d6";ctx.lineWidth=qw*0.55;
+      ctx.beginPath();ctx.moveTo(-p.size*1.7,0);ctx.lineTo(-p.size*0.3,0);ctx.stroke();
+      ctx.lineCap="butt";
+      ctx.globalAlpha=a;ctx.fillStyle=p.color;
+      ctx.strokeStyle="rgba(74,50,28,.9)";ctx.lineWidth=1.8;ctx.lineJoin="round";
+      ctx.beginPath();ctx.moveTo(p.size,0);ctx.lineTo(-p.size*0.62,-qw);
+      ctx.lineTo(-p.size*0.34,0);ctx.lineTo(-p.size*0.62,qw);
       ctx.closePath();ctx.fill();ctx.stroke();
+      ctx.fillStyle="#6e4a26";
+      ctx.beginPath();ctx.moveTo(-p.size*0.08,0);ctx.lineTo(-p.size*0.62,-qw*0.78);
+      ctx.lineTo(-p.size*0.34,0);ctx.lineTo(-p.size*0.62,qw*0.78);
+      ctx.closePath();ctx.fill();
+      ctx.globalAlpha=a*0.9;ctx.strokeStyle="rgba(255,255,255,.85)";ctx.lineWidth=1.6;
+      ctx.beginPath();ctx.moveTo(p.size*0.82,0);ctx.lineTo(-p.size*0.1,0);ctx.stroke();
     }else if(p.kind==="flame"){
       // 불꽃 혀: 위로 뾰족한 물방울
       ctx.globalAlpha=a*0.92;ctx.translate(p.x,p.y);ctx.rotate(p.rot||0);
@@ -11412,7 +11500,9 @@ function drawPlayer(now){
     if(w.type==="hammer")hFx=hammerBodyFx(rt(w),P.aim);
   });
   var baseY=P.y-P.height-bounce+hFx.liftY;
-  P.drawBaseY=baseY; // 발사 원점 계산이 그려지는 무기 위치와 같은 기준을 쓰게 한다
+  P.drawBaseY=baseY;
+  var qAge=P.quillFxAt?(now-P.quillFxAt)/1000:9;
+  if(qAge<0.58)drawQuillCorona(P.x,baseY-10,qAge,true); // 발사 원점 계산이 그려지는 무기 위치와 같은 기준을 쓰게 한다
   var weapons=equippedWeapons();
   var entries=weapons.map(function(w){return{w:w,y:handAnchor(w,baseY).y};})
     .sort(function(a,b){return a.y-b.y;});
@@ -11433,6 +11523,11 @@ function drawPlayer(now){
   if(hurt)squashY*=0.94;
   squashY*=1-0.15*(P.squash||0)-0.08*(P.stretch||0);
   var stretchX=1+0.11*(P.squash||0)+0.14*(P.stretch||0);
+  if(qAge<0.5){ // 가시 폭풍: 웅크렸다(0.09초) 팝 하며 솟구친다
+    if(qAge<0.09){var qc=qAge/0.09;squashY*=1-0.24*qc;stretchX*=1+0.17*qc;}
+    else{var qp=Math.sin(clamp((qAge-0.09)/0.41,0,1)*Math.PI);
+      squashY*=1+0.15*qp;stretchX*=1-0.07*qp;}
+  }
   ctx.scale(sc*(1+(1-squashY)*0.55)*stretchX,sc*squashY);
   if(blinkOff)ctx.globalAlpha=0.45;
   var img=heroImgs[P.dir];
