@@ -3388,7 +3388,7 @@ function weaponAttackRange(w){
   if(w.type==="saw")return ((80+(st.homing||0)*20)+27)*st.size;
   if(w.type==="flame")return 205*st.size;
   if(w.type==="shotgun")return SHOTGUN_RANGE*Math.sqrt(st.size); // 산탄이 닿는 짧은 거리 (커지는 피스톤이면 조금 더 멀리)
-  if(w.type==="hammer")return 182; // 두 손 증기 망치 공격 개시 거리 (228의 80%≈182 · 큰 검 199보다 짧고 작은 검 163보다 김)
+  if(w.type==="hammer")return 182; // 두 손 증기 망치 공격 개시 거리 (228의 80%≈182 · 큰 검 199보다 짧고 작은 검 181.9와 거의 같음)
   if(w.type==="grenade"||w.type==="flask")return 430;
   return 445; // 석궁·부메랑
 }
@@ -6817,7 +6817,7 @@ function companionFire(c,en,dt){
   var muzzleLen=(w.type==="shotgun"?42:w.type==="crossbow"?36:w.type==="flame"?36:w.type==="boomerang"?8:w.type==="grenade"||w.type==="flask"?10:24)*visScale;
   var muzzle={x:hand.x+Math.cos(baseAng)*muzzleLen,y:hand.y+Math.sin(baseAng)*muzzleLen};
   if(w.type==="shotgun"){
-    fireShotgun(w,muzzle,baseAng,st,c);
+    fireShotgun(w,muzzle,baseAng,st,c,hand);
   }else if(w.type==="crossbow"||w.type==="boomerang"){
     for(var i=0;i<st.count;i++){
       var off=(i-(st.count-1)/2)*0.17;
@@ -8007,7 +8007,10 @@ function spawnRatPack(n){
   if(!ratSeen){ratSeen=true;
     toast(packType==="spider"?"🕷️ 컨베이어 거미 무리!":packType==="wraith"?"🔮 보라 수정 망령 무리!":"🐀 태엽 쥐 무리!");}
 }
-function meleeRange(w,st){return (w.type==="greatsword"?162:w.type==="sword"?126:122)*st.size*(1+(st.homing||0)*0.13*st.mul);}
+/* 근접 기본 사거리: 큰 검 162 · 작은 검 144.9 (기존 126의 +15%) · 방패 122.
+   공격 개시(nearestMeleeEnemy)·실제 타격(meleeSwing)·조준 거리(weaponAttackRange)·
+   동료 근접이 모두 이 값을 공유하므로, 여기만 바꾸면 전부 같이 늘어난다. */
+function meleeRange(w,st){return (w.type==="greatsword"?162:w.type==="sword"?144.9:122)*st.size*(1+(st.homing||0)*0.13*st.mul);}
 /* 근접 판정은 무기 기본 사거리에 주인공 몸통(피격 반경)과 적 반경을 더해
    몸 중심 기준으로 잰다. 손잡이(앞발)가 몸에서 떨어져 있어도, 몸에 겹친
    적(태엽 쥐처럼 바짝 붙은 적)이 사거리·각도 판정에서 빠지지 않게 하기 위함. */
@@ -8148,10 +8151,17 @@ function explodeGrenade(pr){
    묶음마다 산탄 3발씩 늘고, 추가 묶음은 순서대로 힘·효과·범위(사거리·크기)가
    75%, 56%…로 약해진다. 뚫는 드릴(관통 뒤 75%씩)·따라가는 나침반·경량화·
    커지는 피스톤(산탄 크기 + 사거리 √배율)·속성 코어는 다른 날아가는 무기와
-   같은 규칙을 탄다. 속성 발동 확률은 발마다 30%라 한 번에 과하게 터지지 않는다. */
+   같은 규칙을 탄다. 속성 발동 확률은 발마다 30%라 한 번에 과하게 터지지 않는다.
+   산탄은 발마다 독립된 투사체라 같은 적에게 여러 발이 동시에 박히면
+   피해·밀쳐내기·속성 발동·치명타가 전부 발수만큼 따로 들어간다
+   (적 무적 프레임이나 같은 프레임 중복 타격 방지는 없다).
+   단, 총구가 손잡이보다 42px 앞에 있어 몸에 붙은 적은 총구가 적 중심을
+   지나쳐 쏘는 바람에 전부 빗나갈 수 있었다. 그래서 산탄 판정은 점이 아니라
+   손잡이(origin)에서 현재 위치까지의 선분으로 검사해, 초근접에서도
+   지나친 구간에 있던 적을 맞힌다 (프레임 사이 터널링도 같이 막힌다). */
 var SHOTGUN_PELLETS=6,SHOTGUN_SPLIT_PELLETS=3,SHOTGUN_RANGE=258,SHOTGUN_SPEED=660,SHOTGUN_SPREAD=0.30;
 function shotgunPelletCount(st){return SHOTGUN_PELLETS+(st.count-1)*SHOTGUN_SPLIT_PELLETS;}
-function fireShotgun(w,muzzle,baseAng,st,owner){
+function fireShotgun(w,muzzle,baseAng,st,owner,origin){
   rt(w).pumpT=0; // 쏜 뒤 펌프가 앞뒤로 움직이는 연출
   var groups=st.count,half=SHOTGUN_SPREAD+(groups-1)*0.035;
   for(var g=0;g<groups;g++){
@@ -8159,7 +8169,9 @@ function fireShotgun(w,muzzle,baseAng,st,owner){
     for(var i=0;i<n;i++){
       var off=(n>1?(i/(n-1)*2-1):0)*half+rand(-0.022,0.022);
       var a=baseAng+off,spd=SHOTGUN_SPEED*rand(0.92,1.05);
-      projs.push({kind:"pellet",x:muzzle.x,y:muzzle.y,vx:Math.cos(a)*spd,vy:Math.sin(a)*spd,
+      projs.push({kind:"pellet",x:muzzle.x,y:muzzle.y,
+        px:origin?origin.x:muzzle.x,py:origin?origin.y:muzzle.y,
+        vx:Math.cos(a)*spd,vy:Math.sin(a)*spd,
         dmg:st.dmg*fall,weapon:w,owner:owner||null,falloff:fall,pierceFall:1,
         pierce:st.pierce?st.pierce+1:0,homing:!!st.homing,homingGrade:st.homing||1,
         size:st.size*fall,life:(SHOTGUN_RANGE/SHOTGUN_SPEED)*Math.sqrt(st.size)*fall*rand(0.92,1.05),
@@ -8236,7 +8248,7 @@ function fireWeapon(w,dt){
   var muzzleLen=(w.type==="shotgun"?42:w.type==="crossbow"?36:w.type==="flame"?36:w.type==="boomerang"?8:w.type==="grenade"||w.type==="flask"?10:24)*visScale;
   var muzzle={x:hand.x+Math.cos(baseAng)*muzzleLen,y:hand.y+Math.sin(baseAng)*muzzleLen};
   if(w.type==="shotgun"){
-    fireShotgun(w,muzzle,baseAng,st,P);
+    fireShotgun(w,muzzle,baseAng,st,P,hand);
   }else if(w.type==="crossbow"||w.type==="boomerang"){
     for(var i=0;i<st.count;i++){
       var off=(i-(st.count-1)/2)*0.17;
@@ -8936,15 +8948,29 @@ function update(dt){
         pr.vx=Math.cos(na2)*spd;pr.vy=Math.sin(na2)*spd;}
     }
     if(pr.kind==="shuriken")pr.spin=(pr.spin||0)+dt*24;
+    /* 산탄은 이전 위치(첫 프레임은 손잡이)에서 현재 위치까지의 선분으로 판정한다.
+       총구가 몸에 붙은 적을 지나쳐 있어도, 프레임 간격이 벌어져도 빗나가지 않는다. */
+    var segX0=pr.px!==undefined?pr.px:pr.x,segY0=pr.py!==undefined?pr.py:pr.y;
     pr.x+=pr.vx*dt;pr.y+=pr.vy*dt;pr.angle=Math.atan2(pr.vy,pr.vx);
     var prBaseR=(pr.kind==="boom"?22:pr.kind==="shuriken"?16:pr.kind==="pellet"?8:12)*pr.size;
     for(var i=0;i<enemies.length;i++){
       var e=enemies[i];if(e.dead)continue;
-      var rr=prBaseR+e.r,pdx2=e.x-pr.x;
-      if(pdx2>rr||pdx2<-rr)continue;
-      var pdy2=e.y-pr.y;
-      if(pdy2>rr||pdy2<-rr)continue;
-      if(pdx2*pdx2+pdy2*pdy2>rr*rr)continue;
+      var rr=prBaseR+e.r;
+      if(pr.kind==="pellet"){
+        if(e.x<Math.min(segX0,pr.x)-rr||e.x>Math.max(segX0,pr.x)+rr)continue;
+        if(e.y<Math.min(segY0,pr.y)-rr||e.y>Math.max(segY0,pr.y)+rr)continue;
+        var sdx=pr.x-segX0,sdy=pr.y-segY0,segL2=sdx*sdx+sdy*sdy;
+        var segT=segL2?((e.x-segX0)*sdx+(e.y-segY0)*sdy)/segL2:0;
+        segT=segT<0?0:segT>1?1:segT;
+        var scx=segX0+sdx*segT-e.x,scy=segY0+sdy*segT-e.y;
+        if(scx*scx+scy*scy>rr*rr)continue;
+      }else{
+        var pdx2=e.x-pr.x;
+        if(pdx2>rr||pdx2<-rr)continue;
+        var pdy2=e.y-pr.y;
+        if(pdy2>rr||pdy2<-rr)continue;
+        if(pdx2*pdx2+pdy2*pdy2>rr*rr)continue;
+      }
       if(pr.kind==="boom"){if((pr.hitAt[e.id]||0)>gameTime)continue;pr.hitAt[e.id]=gameTime+0.45;}
       else{if(pr.hitSet[e.id])continue;pr.hitSet[e.id]=true;}
       var ka=Math.atan2(pr.vy,pr.vx);
@@ -8961,6 +8987,7 @@ function update(dt){
       if(pr.pierce>0){pr.pierce--;pr.pierceFall=(pr.pierceFall||1)*SPLIT_FALLOFF;pr.size*=SPLIT_FALLOFF;}
       else{pr.life=0;break;}
     }
+    pr.px=pr.x;pr.py=pr.y; // 다음 프레임 산탄 선분 판정의 시작점
   });
   compact(projs,keepLife);
   // 적 이동/분리/접촉
